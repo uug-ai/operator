@@ -11,7 +11,10 @@ import (
 // +kubebuilder:rbac:groups=hub.uug.ai,resources=sites;groups,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=hub.uug.ai,resources=sites/status;groups/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=hub.uug.ai,resources=sites/finalizers;groups/finalizers,verbs=update
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
+//
+// The ClusterRole has no access to Secrets. Each namespace that holds Hub
+// objects grants the operator `get` on its credential Secret only, with a Role
+// and RoleBinding (config/samples/hub-credentials-access.yaml).
 
 // SetupSites registers the Site reconciler with the manager.
 func SetupSites(mgr ctrl.Manager, opts Options) error {
