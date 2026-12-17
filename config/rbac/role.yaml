@@ -1,0 +1,39 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: operator
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+- apiGroups:
+  - hub.uug.ai
+  resources:
+  - groups
+  - sites
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - hub.uug.ai
+  resources:
+  - groups/finalizers
+  - sites/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - hub.uug.ai
+  resources:
+  - groups/status
+  - sites/status
+  verbs:
+  - get
+  - patch
+  - update
