@@ -20,7 +20,7 @@ import (
 func SetupSites(mgr ctrl.Manager, opts Options) error {
 	r := &hubReconciler{
 		Client:    mgr.GetClient(),
-		secrets:   mgr.GetAPIReader(),
+		apiReader: mgr.GetAPIReader(),
 		opts:      opts,
 		backend:   siteBackend{},
 		kind:      "site",
@@ -37,7 +37,7 @@ func SetupSites(mgr ctrl.Manager, opts Options) error {
 func SetupGroups(mgr ctrl.Manager, opts Options) error {
 	r := &hubReconciler{
 		Client:    mgr.GetClient(),
-		secrets:   mgr.GetAPIReader(),
+		apiReader: mgr.GetAPIReader(),
 		opts:      opts,
 		backend:   groupBackend{},
 		kind:      "group",

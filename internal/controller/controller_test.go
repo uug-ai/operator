@@ -269,6 +269,9 @@ func TestSiteIsCreatedUpdatedAndDeleted(t *testing.T) {
 	if server.SiteCount() != 0 {
 		t.Errorf("the Hub site was not deleted")
 	}
+	if n := countWrites(server, "DELETE"); n != 1 {
+		t.Errorf("%d DELETE calls, want 1: %v", n, server.Writes())
+	}
 }
 
 func TestSiteTakesOverAnExistingSiteByName(t *testing.T) {
@@ -322,6 +325,48 @@ func TestSiteHubEditsArePutBack(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// A site deleted in Hub before its resource is released without an error,
+// and its finalizer does not try twice.
+func TestSiteDeletedInHubFirstIsReleased(t *testing.T) {
+	ns, server := setup(t)
+	s := site(ns, "aalst", "Aalst")
+	create(t, s)
+	s = ready(t, s, metav1.ConditionTrue, controller.ReasonProvisioned)
+	server.DeleteSiteNow(s.Status.ID)
+	if err := k8s.Delete(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	gone(t, s)
+	if n := countWrites(server, "DELETE"); n != 1 {
+		t.Errorf("%d DELETE calls, want 1: %v", n, server.Writes())
+	}
+}
+
+// The resource changes while the Hub delete runs (Argo CD does this): the
+// finalizer is still removed in that pass, with one DELETE (found on staging
+// with v0.1.0, which hit a conflict and deleted twice).
+func TestSiteChangedDuringDeleteIsReleasedOnce(t *testing.T) {
+	ns, server := setup(t)
+	s := site(ns, "ronse", "Ronse")
+	create(t, s)
+	s = ready(t, s, metav1.ConditionTrue, controller.ReasonProvisioned)
+	server.DelayDeletes(time.Second)
+	if err := k8s.Delete(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	edit(t, s, func(s *hubv1alpha1.Site) {
+		if s.Annotations == nil {
+			s.Annotations = map[string]string{}
+		}
+		s.Annotations["example.com/touched"] = "during-delete"
+	})
+	gone(t, s)
+	if n := countWrites(server, "DELETE"); n != 1 {
+		t.Errorf("%d DELETE calls, want 1: %v", n, server.Writes())
+	}
 }
 
 func TestSiteRetainKeepsTheHubSite(t *testing.T) {

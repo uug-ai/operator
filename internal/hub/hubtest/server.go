@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uug-ai/operator/internal/hub"
 )
@@ -42,6 +43,15 @@ type Server struct {
 	requests []string
 	// Fail, when set, answers every request with this status.
 	Fail int
+	// deleteDelay holds every DELETE this long before it is answered.
+	deleteDelay time.Duration
+}
+
+// DelayDeletes holds every DELETE for d before it is answered.
+func (s *Server) DelayDeletes(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleteDelay = d
 }
 
 // New starts a fake hub-api; close it with Close.
@@ -146,6 +156,12 @@ func (s *Server) newID() string {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodDelete {
+		s.mu.Lock()
+		delay := s.deleteDelay
+		s.mu.Unlock()
+		time.Sleep(delay)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, r.Method+" "+r.URL.Path)
