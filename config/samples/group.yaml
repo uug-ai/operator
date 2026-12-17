@@ -1,0 +1,12 @@
+apiVersion: hub.uug.ai/v1alpha1
+kind: Group
+metadata:
+  name: entrances
+  namespace: hub-objects
+spec:
+  hubRef:
+    secretName: hub
+  name: Entrances
+  description: Every camera that watches a door
+  initials: EN
+  color: "#d29922"

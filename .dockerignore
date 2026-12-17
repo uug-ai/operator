@@ -1,0 +1,12 @@
+# Send only what the image build needs.
+**
+!go.mod
+!go.sum
+!api/
+!api/**
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!config/
+!config/**

@@ -1,0 +1,3 @@
+resources:
+  - bases/hub.uug.ai_sites.yaml
+  - bases/hub.uug.ai_groups.yaml

@@ -1,0 +1,24 @@
+apiVersion: hub.uug.ai/v1alpha1
+kind: Site
+metadata:
+  name: gent
+  namespace: hub-objects
+spec:
+  hubRef:
+    secretName: hub
+  name: Gent
+  description: Head office
+  initials: GE
+  color: "#1f6feb"
+  address:
+    formattedAddress: Bijlokehof 11, 9000 Gent, Belgium
+    street: Bijlokehof
+    streetNumber: "11"
+    postalCode: "9000"
+    city: Gent
+    country: Belgium
+    countryShort: BE
+    latitude: "51.0479"
+    longitude: "3.7176"
+  # Delete (default) removes the site from Hub with this resource; Retain keeps it.
+  deletionPolicy: Delete
