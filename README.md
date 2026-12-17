@@ -30,8 +30,12 @@ gitops ──Argo CD──▶ Site / Group resource ──operator──▶ hub-
 - Deleting the resource deletes the Hub object (a finalizer holds the
   resource until it is gone). With `deletionPolicy: Retain` the Hub object
   stays.
+- One Hub object has one resource: a second resource that points at a Hub
+  object another resource already manages is refused (`AlreadyManaged`),
+  and deleting it leaves the object alone.
 - The `Ready` condition says how it went: `Provisioned`, or
-  `CredentialsUnavailable`, `HubRefused`, `HubUnavailable`, `NameTaken`.
+  `CredentialsUnavailable`, `HubRefused`, `HubUnavailable`, `NameTaken`,
+  `AlreadyManaged`.
 
 ## Resources
 
@@ -64,6 +68,11 @@ site.hub.uug.ai/gent       Gent       6b05a7ece451f0ebf7b2a781   True    2m
 ```
 
 More in [config/samples](config/samples).
+
+`hubRef.secretName` cannot be changed after creation: the object belongs to
+the Hub and project its Secret points to. Rotate the token inside the Secret.
+The `url` must use `https`; plain `http` is accepted only for a
+cluster-internal service (`*.svc`) or localhost.
 
 ### The access token
 
@@ -114,6 +123,20 @@ make run                  # against the cluster of your kubectl context
 
 Releases: run the **Bump release** workflow. It publishes a signed, hardened
 `ghcr.io/uug-ai/operator` image for amd64 and arm64.
+
+## Known limits
+
+- **Groups are replaced as a whole.** The hub-api has no partial update for
+  groups, so the operator reads a group and sends it back with its own fields
+  changed. A device added to the group in the Hub UI in the same instant can
+  be lost.
+- **Deleting a whole namespace.** Kubernetes may delete the credentials
+  Secret before the operator has deleted the Hub objects, which then cannot
+  be finalized. Delete the Site and Group resources first, or set
+  `deletionPolicy: Retain` to release them without a Hub call.
+- **A create whose status write fails.** If the operator creates a Hub
+  object and fails to record its id, the next reconcile finds it by name. If
+  the resource is deleted before that, the Hub object stays.
 
 ## Next
 

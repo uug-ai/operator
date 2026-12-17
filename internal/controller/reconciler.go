@@ -36,6 +36,7 @@ const (
 	ReasonHubUnavailable = "HubUnavailable"
 	ReasonHubRefused     = "HubRefused"
 	ReasonNameTaken      = "NameTaken"
+	ReasonAlreadyManaged = "AlreadyManaged"
 	ReasonDeleting       = "Deleting"
 )
 
@@ -68,6 +69,7 @@ type hubReconciler struct {
 	backend   backend
 	kind      string
 	newObject func() hubObject
+	newList   func() client.ObjectList
 }
 
 type hubObject interface {
@@ -149,6 +151,11 @@ func (r *hubReconciler) provision(ctx context.Context, hc *hub.Client, obj hubOb
 		return created.ID, "", nil
 	}
 
+	if owner, claimed, err := r.claimedByAnother(ctx, obj, current.ID); err != nil {
+		return "", ReasonHubUnavailable, err
+	} else if claimed {
+		return "", ReasonAlreadyManaged, fmt.Errorf("the %s %q in Hub (id %s) is already managed by %s", r.kind, current.Name, current.ID, owner)
+	}
 	if other, taken := byName(objects, spec.Name, current.ID); taken {
 		return current.ID, ReasonNameTaken, fmt.Errorf("another %s in Hub (id %s) is already named %q", r.kind, other.ID, spec.Name)
 	}
@@ -160,6 +167,33 @@ func (r *hubReconciler) provision(ctx context.Context, hc *hub.Client, obj hubOb
 	}
 	logf.FromContext(ctx).Info("updated in Hub", "kind", r.kind, "name", spec.Name, "id", current.ID)
 	return current.ID, "", nil
+}
+
+// claimedByAnother says whether another resource of this kind already
+// manages the Hub object with this id. When two do, the older one keeps it.
+// A refused resource never records the id, so deleting it leaves the Hub
+// object alone.
+func (r *hubReconciler) claimedByAnother(ctx context.Context, obj hubObject, id string) (string, bool, error) {
+	list := r.newList()
+	if err := r.List(ctx, list); err != nil {
+		return "", false, err
+	}
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		return "", false, err
+	}
+	for _, item := range items {
+		other, ok := item.(hubObject)
+		if !ok || other.GetUID() == obj.GetUID() || other.HubStatus().ID != id {
+			continue
+		}
+		mine := obj.HubStatus().ID == id
+		otherCreated, myCreated := other.GetCreationTimestamp(), obj.GetCreationTimestamp()
+		if !mine || otherCreated.Before(&myCreated) {
+			return other.GetNamespace() + "/" + other.GetName(), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // finalize deletes the Hub object, unless the policy retains it, and then

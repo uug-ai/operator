@@ -27,8 +27,9 @@ vet:
 
 ## test: unit tests and the controller tests against a real API server (envtest).
 test:
-	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) -p path --bin-dir $(ENVTEST_DIR))" \
-		go test -race -count=1 ./...
+	@assets="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) -p path --bin-dir $(ENVTEST_DIR))" && test -n "$$assets" || \
+		{ echo "could not fetch the envtest binaries" >&2; exit 1; }; \
+	KUBEBUILDER_ASSETS="$$assets" OPERATOR_REQUIRE_ENVTEST=1 go test -race -count=1 ./...
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/operator ./cmd/operator

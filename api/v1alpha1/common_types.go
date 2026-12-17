@@ -12,7 +12,11 @@ type HubReference struct {
 	// project the object is created in, and needs the read, create, update
 	// and delete scopes of the object (for example sites.read, sites.create,
 	// sites.update and sites.delete).
+	//
+	// It cannot be changed: the Hub object belongs to the Hub and project this
+	// Secret points to. To rotate the token, change it inside the Secret.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="hubRef.secretName cannot be changed; rotate the token inside the Secret"
 	SecretName string `json:"secretName"`
 }
 
@@ -50,10 +54,12 @@ type Address struct {
 	CountryShort string `json:"countryShort,omitempty"`
 	// Latitude in decimal degrees, written as a string, for example "51.0543".
 	// +kubebuilder:validation:Pattern=`^-?[0-9]{1,2}(\.[0-9]+)?$`
+	// +kubebuilder:validation:XValidation:rule="double(self) >= -90.0 && double(self) <= 90.0",message="latitude must be between -90 and 90"
 	// +optional
 	Latitude string `json:"latitude,omitempty"`
 	// Longitude in decimal degrees, written as a string, for example "3.7174".
 	// +kubebuilder:validation:Pattern=`^-?[0-9]{1,3}(\.[0-9]+)?$`
+	// +kubebuilder:validation:XValidation:rule="double(self) >= -180.0 && double(self) <= 180.0",message="longitude must be between -180 and 180"
 	// +optional
 	Longitude string `json:"longitude,omitempty"`
 }

@@ -20,13 +20,27 @@ func TestNewRejectsBadSettings(t *testing.T) {
 		{"api.example.com", "token"},
 		{"ftp://api.example.com", "token"},
 		{"https://api.example.com", "  "},
+		// The token would cross the internet unencrypted.
+		{"http://api.example.com", "token"},
+		{"https://user:pass@api.example.com", "token"},
 	} {
-		if _, err := hub.New(tc.url, tc.token, ""); err == nil {
+		_, err := hub.New(tc.url, tc.token, "")
+		if err == nil {
 			t.Errorf("New(%q, %q) accepted", tc.url, tc.token)
+		} else if strings.Contains(err.Error(), "pass@") || strings.Contains(err.Error(), "example.com") {
+			t.Errorf("the error repeats the URL: %v", err)
 		}
 	}
-	if _, err := hub.New(" https://api.example.com/ \n", " token\n", ""); err != nil {
-		t.Errorf("New with whitespace around the values: %v", err)
+	for _, ok := range []string{
+		" https://api.example.com/ \n",
+		"http://hub-api-svc.staging.svc",
+		"http://hub-api.hub.svc.cluster.local:8080",
+		"http://127.0.0.1:8080",
+		"http://localhost:8080",
+	} {
+		if _, err := hub.New(ok, " token\n", ""); err != nil {
+			t.Errorf("New(%q): %v", ok, err)
+		}
 	}
 }
 

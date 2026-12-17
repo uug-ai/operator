@@ -3,6 +3,7 @@ package controller
 import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	hubv1alpha1 "github.com/uug-ai/operator/api/v1alpha1"
@@ -25,6 +26,7 @@ func SetupSites(mgr ctrl.Manager, opts Options) error {
 		backend:   siteBackend{},
 		kind:      "site",
 		newObject: func() hubObject { return &hubv1alpha1.Site{} },
+		newList:   func() client.ObjectList { return &hubv1alpha1.SiteList{} },
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("site").
@@ -42,6 +44,7 @@ func SetupGroups(mgr ctrl.Manager, opts Options) error {
 		backend:   groupBackend{},
 		kind:      "group",
 		newObject: func() hubObject { return &hubv1alpha1.Group{} },
+		newList:   func() client.ObjectList { return &hubv1alpha1.GroupList{} },
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("group").

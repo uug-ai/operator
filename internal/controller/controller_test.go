@@ -45,6 +45,10 @@ var (
 // KUBEBUILDER_ASSETS, as `make test` does, to run these tests.
 func TestMain(m *testing.M) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		if os.Getenv("OPERATOR_REQUIRE_ENVTEST") != "" {
+			fmt.Println("KUBEBUILDER_ASSETS is not set, and OPERATOR_REQUIRE_ENVTEST says these tests must run")
+			os.Exit(1)
+		}
 		fmt.Println("skipping the controller tests: KUBEBUILDER_ASSETS is not set (run `make test`)")
 		os.Exit(0)
 	}
@@ -369,6 +373,33 @@ func TestSiteChangedDuringDeleteIsReleasedOnce(t *testing.T) {
 	}
 }
 
+// Two resources for the same Hub site: the second is refused, and deleting
+// it leaves the site to the first.
+func TestSecondResourceForTheSameSiteIsRefused(t *testing.T) {
+	ns, server := setup(t)
+	first := site(ns, "kortrijk", "Kortrijk")
+	create(t, first)
+	first = ready(t, first, metav1.ConditionTrue, controller.ReasonProvisioned)
+
+	second := site(ns, "kortrijk-again", "Kortrijk")
+	second.Spec.Description = "competing"
+	create(t, second)
+	second = ready(t, second, metav1.ConditionFalse, controller.ReasonAlreadyManaged)
+	if second.Status.ID != "" {
+		t.Errorf("the refused resource recorded id %q", second.Status.ID)
+	}
+	if stored, _ := server.Site(first.Status.ID); stored.Description == "competing" {
+		t.Error("the refused resource changed the Hub site")
+	}
+	if err := k8s.Delete(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	gone(t, second)
+	if _, ok := server.Site(first.Status.ID); !ok {
+		t.Error("deleting the refused resource deleted the Hub site")
+	}
+}
+
 func TestSiteRetainKeepsTheHubSite(t *testing.T) {
 	ns, server := setup(t)
 	s := site(ns, "leuven", "Leuven")
@@ -473,6 +504,27 @@ func TestInvalidSpecsAreRejected(t *testing.T) {
 	if err := k8s.Create(context.Background(), bad); err == nil {
 		t.Error("an empty name was accepted")
 	}
+	for _, coordinates := range [][2]string{{"90.1", "0"}, {"-91", "0"}, {"0", "180.5"}, {"0", "-999"}} {
+		bad = site(ns, "out-of-range", "Bad")
+		bad.Spec.Address = &hubv1alpha1.Address{Latitude: coordinates[0], Longitude: coordinates[1]}
+		if err := k8s.Create(context.Background(), bad); err == nil {
+			t.Errorf("coordinates %v were accepted", coordinates)
+			_ = k8s.Delete(context.Background(), bad)
+		}
+	}
+	good := site(ns, "edges", "Edges")
+	good.Spec.Address = &hubv1alpha1.Address{Latitude: "-90", Longitude: "180.0"}
+	if err := k8s.Create(context.Background(), good, client.DryRunAll); err != nil {
+		t.Errorf("coordinates on the edges were refused: %v", err)
+	}
+
+	// The Hub object belongs to the Secret's Hub and project.
+	fixed := site(ns, "fixed-ref", "Fixed")
+	create(t, fixed)
+	fixed.Spec.HubRef.SecretName = "another"
+	if err := k8s.Update(context.Background(), fixed); err == nil {
+		t.Error("hubRef.secretName could be changed")
+	}
 }
 
 // readManifests reads every document of a YAML file.
@@ -511,7 +563,7 @@ func TestSamplesAreValid(t *testing.T) {
 // needs and no more: its own resources everywhere, and only the one Secret.
 func TestOperatorPermissions(t *testing.T) {
 	ctx := context.Background()
-	for _, ns := range []string{"operator-system", "rbac-objects"} {
+	for _, ns := range []string{"operator-system", "rbac-objects", "rbac-elsewhere"} {
 		create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
 	}
 	for _, obj := range readManifests(t, "config", "rbac", "role.yaml") {
@@ -526,6 +578,8 @@ func TestOperatorPermissions(t *testing.T) {
 	}
 	create(t, hubSecret("rbac-objects", "hub", "https://hub.example"))
 	create(t, hubSecret("rbac-objects", "other", "https://hub.example"))
+	// Same name, in a namespace that granted nothing.
+	create(t, hubSecret("rbac-elsewhere", "hub", "https://hub.example"))
 
 	cfg := rest.CopyConfig(testConfig)
 	cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:operator-system:operator"}
@@ -533,20 +587,31 @@ func TestOperatorPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Wait until every grant is in effect, so the refusals below are not
+	// read before an overly broad grant has propagated.
 	var secret corev1.Secret
-	eventually(t, "the operator reads its Secret", func() error {
+	eventually(t, "the operator's grants are in effect", func() error {
+		if err := operator.List(ctx, &hubv1alpha1.SiteList{}); err != nil {
+			return err
+		}
+		if err := operator.List(ctx, &hubv1alpha1.GroupList{}); err != nil {
+			return err
+		}
 		return operator.Get(ctx, client.ObjectKey{Namespace: "rbac-objects", Name: "hub"}, &secret)
 	})
-	if err := operator.Get(ctx, client.ObjectKey{Namespace: "rbac-objects", Name: "other"}, &secret); !apierrors.IsForbidden(err) {
-		t.Errorf("reading another Secret: %v, want forbidden", err)
+	for _, key := range []client.ObjectKey{
+		{Namespace: "rbac-objects", Name: "other"},
+		{Namespace: "rbac-elsewhere", Name: "hub"},
+	} {
+		if err := operator.Get(ctx, key, &secret); !apierrors.IsForbidden(err) {
+			t.Errorf("reading Secret %s: %v, want forbidden", key, err)
+		}
 	}
 	if err := operator.List(ctx, &corev1.SecretList{}); !apierrors.IsForbidden(err) {
 		t.Errorf("listing Secrets: %v, want forbidden", err)
 	}
-	if err := operator.List(ctx, &hubv1alpha1.SiteList{}); err != nil {
-		t.Errorf("listing sites: %v", err)
-	}
-	if err := operator.List(ctx, &hubv1alpha1.GroupList{}); err != nil {
-		t.Errorf("listing groups: %v", err)
+	if err := operator.List(ctx, &corev1.SecretList{}, client.InNamespace("rbac-objects"),
+		client.MatchingFields{"metadata.name": "hub"}); !apierrors.IsForbidden(err) {
+		t.Errorf("listing the granted Secret by name: %v, want forbidden", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uug-ai/operator/internal/hub"
@@ -37,7 +38,6 @@ type Server struct {
 	*httptest.Server
 
 	mu       sync.Mutex
-	next     int
 	sites    map[string]*Site
 	groups   map[string]*hub.Group
 	requests []string
@@ -150,9 +150,11 @@ func (s *Server) Writes() []string {
 	return writes
 }
 
+// lastID makes ids unique across servers, like the hub-api's ObjectIDs.
+var lastID atomic.Int64
+
 func (s *Server) newID() string {
-	s.next++
-	return fmt.Sprintf("%024x", s.next)
+	return fmt.Sprintf("%024x", lastID.Add(1))
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {

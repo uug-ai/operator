@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -28,8 +29,15 @@ type Client struct {
 func New(baseURL, token, userAgent string) (*Client, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	parsed, err := url.Parse(baseURL)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return nil, fmt.Errorf("hub url %q is not an http(s) URL", baseURL)
+	// The URL is not echoed in errors: it could hold credentials.
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return nil, errors.New("hub url is not a valid URL without credentials, such as https://api.cloud.kerberos.io")
+	}
+	switch {
+	case parsed.Scheme == "https":
+	case parsed.Scheme == "http" && clusterInternal(parsed.Hostname()):
+	default:
+		return nil, errors.New("hub url must use https (plain http only for a cluster-internal service or localhost)")
 	}
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -41,6 +49,16 @@ func New(baseURL, token, userAgent string) (*Client, error) {
 		userAgent: userAgent,
 		http:      &http.Client{Timeout: 30 * time.Second},
 	}, nil
+}
+
+// clusterInternal says whether a host is reached without leaving the cluster
+// or the machine, where plain HTTP does not expose the token.
+func clusterInternal(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Location is an address as the hub-api stores it.
