@@ -215,6 +215,9 @@ func (r *hubReconciler) hubClient(ctx context.Context, obj hubObject) (*hub.Clie
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("secret %q not found", name)
 		}
+		if apierrors.IsForbidden(err) {
+			return nil, fmt.Errorf("the operator may not read secret %q: grant it get on that Secret with a Role and RoleBinding in this namespace (see config/samples/hub-credentials-access.yaml)", name)
+		}
 		return nil, fmt.Errorf("reading secret %q: %w", name, err)
 	}
 	baseURL, token := string(secret.Data[SecretKeyURL]), string(secret.Data[SecretKeyToken])

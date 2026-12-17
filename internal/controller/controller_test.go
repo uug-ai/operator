@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -36,6 +37,7 @@ const resync = 2 * time.Second
 
 var (
 	k8s        client.Client
+	testConfig *rest.Config
 	namespaces atomic.Int32
 )
 
@@ -87,6 +89,7 @@ func TestMain(m *testing.M) {
 			fmt.Println("manager:", err)
 		}
 	}()
+	testConfig = cfg
 	k8s, err = client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		fmt.Println(err)
@@ -427,21 +430,78 @@ func TestInvalidSpecsAreRejected(t *testing.T) {
 	}
 }
 
+// readManifests reads every document of a YAML file.
+func readManifests(t *testing.T, path ...string) []*unstructured.Unstructured {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(append([]string{"..", ".."}, path...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var objects []*unstructured.Unstructured
+	for _, doc := range strings.Split(string(data), "\n---\n") {
+		obj := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal([]byte(doc), &obj.Object); err != nil {
+			t.Fatalf("%v: %v", path, err)
+		}
+		if len(obj.Object) > 0 {
+			objects = append(objects, obj)
+		}
+	}
+	return objects
+}
+
 // The samples in config/samples must pass the CRD schemas as they are.
 func TestSamplesAreValid(t *testing.T) {
-	ns := "hub-objects"
-	create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
-	for _, file := range []string{"site.yaml", "group.yaml", "hub-credentials.yaml"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "config", "samples", file))
-		if err != nil {
-			t.Fatal(err)
+	create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "hub-objects"}})
+	for _, file := range []string{"site.yaml", "group.yaml", "hub-credentials.yaml", "hub-credentials-access.yaml"} {
+		for _, obj := range readManifests(t, "config", "samples", file) {
+			if err := k8s.Create(context.Background(), obj, client.DryRunAll); err != nil {
+				t.Errorf("%s: %v", file, err)
+			}
 		}
-		var obj unstructured.Unstructured
-		if err := yaml.Unmarshal(data, &obj.Object); err != nil {
-			t.Fatalf("%s: %v", file, err)
-		}
-		if err := k8s.Create(context.Background(), &obj, client.DryRunAll); err != nil {
-			t.Errorf("%s: %v", file, err)
-		}
+	}
+}
+
+// The generated ClusterRole and the sample Role give the operator what it
+// needs and no more: its own resources everywhere, and only the one Secret.
+func TestOperatorPermissions(t *testing.T) {
+	ctx := context.Background()
+	for _, ns := range []string{"operator-system", "rbac-objects"} {
+		create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+	}
+	for _, obj := range readManifests(t, "config", "rbac", "role.yaml") {
+		create(t, obj)
+	}
+	for _, obj := range readManifests(t, "config", "rbac", "role_binding.yaml") {
+		create(t, obj)
+	}
+	for _, obj := range readManifests(t, "config", "samples", "hub-credentials-access.yaml") {
+		obj.SetNamespace("rbac-objects")
+		create(t, obj)
+	}
+	create(t, hubSecret("rbac-objects", "hub", "https://hub.example"))
+	create(t, hubSecret("rbac-objects", "other", "https://hub.example"))
+
+	cfg := rest.CopyConfig(testConfig)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:operator-system:operator"}
+	operator, err := client.New(cfg, client.Options{Scheme: k8s.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secret corev1.Secret
+	eventually(t, "the operator reads its Secret", func() error {
+		return operator.Get(ctx, client.ObjectKey{Namespace: "rbac-objects", Name: "hub"}, &secret)
+	})
+	if err := operator.Get(ctx, client.ObjectKey{Namespace: "rbac-objects", Name: "other"}, &secret); !apierrors.IsForbidden(err) {
+		t.Errorf("reading another Secret: %v, want forbidden", err)
+	}
+	if err := operator.List(ctx, &corev1.SecretList{}); !apierrors.IsForbidden(err) {
+		t.Errorf("listing Secrets: %v, want forbidden", err)
+	}
+	if err := operator.List(ctx, &hubv1alpha1.SiteList{}); err != nil {
+		t.Errorf("listing sites: %v", err)
+	}
+	if err := operator.List(ctx, &hubv1alpha1.GroupList{}); err != nil {
+		t.Errorf("listing groups: %v", err)
 	}
 }

@@ -79,6 +79,12 @@ kubectl -n hub-objects create secret generic hub \
   --from-literal=token="$HUB_ACCESS_TOKEN"
 ```
 
+The operator may not read Secrets by default. Let it read this one with a
+Role and RoleBinding in the same namespace
+([config/samples/hub-credentials-access.yaml](config/samples/hub-credentials-access.yaml)):
+`get`, limited to the Secret's name. Without it the resource reports
+`CredentialsUnavailable` and says what to add.
+
 ## Install
 
 ```sh
@@ -86,8 +92,9 @@ kubectl apply -k https://github.com/uug-ai/operator/config/default?ref=v0.1.0
 ```
 
 This installs the CRDs, the operator in `operator-system`, and a ClusterRole
-that can read and update sites and groups and read Secrets (only `get`: the
-operator reads a Secret when it needs it and does not watch Secrets).
+that can read and update sites and groups. It has no access to Secrets: each
+namespace with Hub objects grants `get` on its one credential Secret (see
+above). The operator reads that Secret when it needs it and watches none.
 
 ## Develop
 
