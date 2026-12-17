@@ -97,7 +97,7 @@ Role and RoleBinding in the same namespace
 ## Install
 
 ```sh
-kubectl apply -k https://github.com/uug-ai/operator/config/default?ref=v0.1.0
+kubectl apply -k https://github.com/uug-ai/operator/config/default?ref=v0.1.1
 ```
 
 This installs the CRDs, the operator in `operator-system`, and a ClusterRole
