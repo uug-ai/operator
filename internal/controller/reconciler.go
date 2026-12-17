@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -35,6 +36,7 @@ const (
 	ReasonHubUnavailable = "HubUnavailable"
 	ReasonHubRefused     = "HubRefused"
 	ReasonNameTaken      = "NameTaken"
+	ReasonAlreadyManaged = "AlreadyManaged"
 	ReasonDeleting       = "Deleting"
 )
 
@@ -59,13 +61,15 @@ type Options struct {
 // hubReconciler provisions one kind of Hub object.
 type hubReconciler struct {
 	client.Client
-	// secrets reads Secrets straight from the API server, so the operator
-	// neither caches nor watches every Secret in the cluster.
-	secrets   client.Reader
+	// apiReader reads straight from the API server: Secrets, so the operator
+	// neither caches nor watches them, and the latest version of a resource
+	// when its finalizer changes.
+	apiReader client.Reader
 	opts      Options
 	backend   backend
 	kind      string
 	newObject func() hubObject
+	newList   func() client.ObjectList
 }
 
 type hubObject interface {
@@ -86,10 +90,8 @@ func (r *hubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.finalize(ctx, obj, before)
 	}
 
-	if controllerutil.AddFinalizer(obj, Finalizer) {
-		if err := r.Update(ctx, obj); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := r.changeFinalizer(ctx, obj, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	hc, err := r.hubClient(ctx, obj)
@@ -149,6 +151,11 @@ func (r *hubReconciler) provision(ctx context.Context, hc *hub.Client, obj hubOb
 		return created.ID, "", nil
 	}
 
+	if owner, claimed, err := r.claimedByAnother(ctx, obj, current.ID); err != nil {
+		return "", ReasonHubUnavailable, err
+	} else if claimed {
+		return "", ReasonAlreadyManaged, fmt.Errorf("the %s %q in Hub (id %s) is already managed by %s", r.kind, current.Name, current.ID, owner)
+	}
 	if other, taken := byName(objects, spec.Name, current.ID); taken {
 		return current.ID, ReasonNameTaken, fmt.Errorf("another %s in Hub (id %s) is already named %q", r.kind, other.ID, spec.Name)
 	}
@@ -160,6 +167,33 @@ func (r *hubReconciler) provision(ctx context.Context, hc *hub.Client, obj hubOb
 	}
 	logf.FromContext(ctx).Info("updated in Hub", "kind", r.kind, "name", spec.Name, "id", current.ID)
 	return current.ID, "", nil
+}
+
+// claimedByAnother says whether another resource of this kind already
+// manages the Hub object with this id. When two do, the older one keeps it.
+// A refused resource never records the id, so deleting it leaves the Hub
+// object alone.
+func (r *hubReconciler) claimedByAnother(ctx context.Context, obj hubObject, id string) (string, bool, error) {
+	list := r.newList()
+	if err := r.List(ctx, list); err != nil {
+		return "", false, err
+	}
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		return "", false, err
+	}
+	for _, item := range items {
+		other, ok := item.(hubObject)
+		if !ok || other.GetUID() == obj.GetUID() || other.HubStatus().ID != id {
+			continue
+		}
+		mine := obj.HubStatus().ID == id
+		otherCreated, myCreated := other.GetCreationTimestamp(), obj.GetCreationTimestamp()
+		if !mine || otherCreated.Before(&myCreated) {
+			return other.GetNamespace() + "/" + other.GetName(), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // finalize deletes the Hub object, unless the policy retains it, and then
@@ -176,42 +210,71 @@ func (r *hubReconciler) finalize(ctx context.Context, obj hubObject, before *hub
 				fmt.Sprintf("cannot delete the %s in Hub: %v (set deletionPolicy: Retain to release the resource without deleting it)", r.kind, err))
 			return ctrl.Result{RequeueAfter: r.opts.CredentialsRetry}, r.saveStatus(ctx, obj, before)
 		}
-		if err := r.remove(ctx, hc, status.ID); err != nil {
+		alreadyGone, err := r.remove(ctx, hc, status.ID)
+		if err != nil {
 			r.setReady(obj, metav1.ConditionFalse, ReasonDeleting, err.Error())
 			return ctrl.Result{}, errors.Join(err, r.saveStatus(ctx, obj, before))
 		}
-		logf.FromContext(ctx).Info("deleted in Hub", "kind", r.kind, "name", spec.Name, "id", status.ID)
+		if alreadyGone {
+			logf.FromContext(ctx).Info("already gone in Hub", "kind", r.kind, "name", spec.Name, "id", status.ID)
+		} else {
+			logf.FromContext(ctx).Info("deleted in Hub", "kind", r.kind, "name", spec.Name, "id", status.ID)
+		}
 	}
-	controllerutil.RemoveFinalizer(obj, Finalizer)
-	return ctrl.Result{}, r.Update(ctx, obj)
+	return ctrl.Result{}, r.changeFinalizer(ctx, obj, controllerutil.RemoveFinalizer)
 }
 
-// remove deletes a Hub object; one that is already gone counts as deleted.
-func (r *hubReconciler) remove(ctx context.Context, hc *hub.Client, id string) error {
-	err := r.backend.remove(ctx, hc, id)
-	if err == nil {
+// changeFinalizer adds or removes the finalizer on the latest version of the
+// resource, read from the API server, so that a change made meanwhile (by
+// Argo CD, or a status write) does not fail it with a conflict.
+func (r *hubReconciler) changeFinalizer(ctx context.Context, obj hubObject, change func(client.Object, string) bool) error {
+	if !change(obj, Finalizer) {
 		return nil
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := r.newObject()
+		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(obj), latest); err != nil {
+			// Already released: nothing left to change.
+			return client.IgnoreNotFound(err)
+		}
+		if change(latest, Finalizer) {
+			if err := r.Update(ctx, latest); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+		}
+		obj.SetFinalizers(latest.GetFinalizers())
+		obj.SetResourceVersion(latest.GetResourceVersion())
+		return nil
+	})
+}
+
+// remove deletes a Hub object. One that is already gone counts as deleted,
+// and is reported as such.
+func (r *hubReconciler) remove(ctx context.Context, hc *hub.Client, id string) (alreadyGone bool, err error) {
+	err = r.backend.remove(ctx, hc, id)
+	if err == nil {
+		return false, nil
 	}
 	var refused *hub.Error
 	if !errors.As(err, &refused) {
-		return err
+		return false, err
 	}
 	// The hub-api answers a missing object with a 400 or 404: check the list.
 	objects, listErr := r.backend.list(ctx, hc)
 	if listErr != nil {
-		return errors.Join(err, listErr)
+		return false, errors.Join(err, listErr)
 	}
 	if _, found := byID(objects, id); found {
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 // hubClient builds a client from the resource's Secret.
 func (r *hubReconciler) hubClient(ctx context.Context, obj hubObject) (*hub.Client, error) {
 	name := obj.HubSpec().HubRef.SecretName
 	var secret corev1.Secret
-	if err := r.secrets.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}, &secret); err != nil {
+	if err := r.apiReader.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}, &secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("secret %q not found", name)
 		}

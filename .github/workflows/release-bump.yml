@@ -48,6 +48,8 @@ jobs:
       organization: uug-ai
       project: operator
       tag: ${{ inputs.existing_tag || needs.bump-release.outputs.tag }}
+      # Retrying an older release must not move :latest back to it.
+      latest: ${{ inputs.existing_tag == '' }}
       sign: true
       docker_context: "."
       hardened: true
